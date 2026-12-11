@@ -1,5 +1,13 @@
 # Known Issues
 
+## Native Live Markdown editing lost trailing spaces (fixed)
+
+- Reproduced in installed Galley Pad 1.9.2 on WebKitGTK 2.54.4. Backspace left `"1 2 3 "` in the saved file, but typing `5` next produced `"1 2 35"`. Enter after `- one` saved `"- one\n- "`, but typing `x` next produced `"- one\n-x"`.
+- The same inputs worked in Chromium with the Vite dev policy. Updating only `@codemirror/view` from 6.44.0 to 6.44.3 did not fix the native numeric reproduction.
+- The packaged page's CSP blocked CodeMirror's runtime stylesheet. With computed `white-space: normal` instead of `break-spaces` (wrapped) or `pre` (unwrapped), WebKitGTK collapsed the trailing space during native text insertion. The Markdown model still held the space after Backspace or Enter.
+- `DocumentView` passes the nonce Tauri assigns to the app's HTML style marker into CodeMirror's `cspNonce` facet. No CSP directives, Markdown semantics, parser, or dependency versions change.
+- Regression coverage exercises the real editor under the desktop style policy. A native debug build also preserves the exact saved Markdown under WebKitGTK with wrapping on and off.
+
 ## Default App launch produced a blank WebKit window (fixed)
 
 - Reproduced on 2026-10-08 by opening `CHANGELOG.md` from Codex with Open with → Default App.

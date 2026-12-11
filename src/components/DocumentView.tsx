@@ -2,6 +2,7 @@ import { EditorErrorBoundary } from "./EditorErrorBoundary";
 import { DocumentOutline, outlinePositionAtViewport } from "./DocumentOutline";
 import { useDocumentImages } from "./useDocumentImages";
 import { openEditorUrl, resolveDocumentReference } from "../tauri/documentAssets";
+import { editorStyleNonceExtensions } from "./editorStyleNonce";
 import "./DocumentOutline.css";
 import {
   GalleyEditor,
@@ -128,6 +129,7 @@ export const DocumentView = forwardRef<DocumentViewHandle, DocumentViewProps>(
     useLayoutEffect(() => {
       if (outlineOpen) outlineRef.current?.querySelector<HTMLButtonElement>("li button")?.focus();
     }, [outlineOpen]);
+    const [editorExtensions] = useState(editorStyleNonceExtensions);
     const [mode, setMode] = useState<GalleyMode>("live");
     const [headings, setHeadings] = useState<readonly GalleyHeading[]>([]);
     const [viewport, setViewport] = useState<GalleyViewport>({ from: 0, to: 0 });
@@ -240,6 +242,7 @@ export const DocumentView = forwardRef<DocumentViewHandle, DocumentViewProps>(
               resolveImageSource={resolveImageSource}
               onLinkClick={handleLinkClick}
               onViewportChange={active && outlineOpen ? handleViewportChange : undefined}
+              extensions={editorExtensions}
               layout="fill"
               horizontalScroll={!wordWrap}
               theme={editorScheme ?? "auto"}

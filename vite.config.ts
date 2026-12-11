@@ -5,6 +5,8 @@ import { defineConfig } from "vite";
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   clearScreen: false,
+  // Prebundle both together so consumer extensions use Galley's CodeMirror instance.
+  optimizeDeps: { include: ["@codemirror/view", "@inkyquill/galley-editor"] },
   resolve: {
     dedupe: [
       "react",
