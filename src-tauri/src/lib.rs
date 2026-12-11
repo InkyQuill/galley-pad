@@ -218,13 +218,27 @@ fn take_pending_markdown_file_opens(
     let Ok(mut queue) = state.0.lock() else {
         return Vec::new();
     };
-    queue.register(
+    let requests = queue.register(
         window.label(),
         window
             .app_handle()
             .get_webview_window(MAIN_WINDOW_LABEL)
             .is_some(),
-    )
+    );
+    drop(queue);
+
+    // The native KDE regression test observes delivered requests, including
+    // duplicates that do not change the active document or its window title.
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    if std::env::var_os("GALLEY_PAD_TRACE_MARKDOWN_OPENS").as_deref() == Some(OsStr::new("1")) {
+        let mut stderr = std::io::stderr().lock();
+        for request in &requests {
+            let line = format!("GPAD delivered Markdown open: {:?}\n", request.path);
+            let _ = stderr.write_all(line.as_bytes());
+        }
+    }
+
+    requests
 }
 
 #[tauri::command]

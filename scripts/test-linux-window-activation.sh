@@ -4,18 +4,18 @@
 # Use --self-test to exercise the log assertion without a compositor or app.
 set -euo pipefail
 
-batch_titles() {
+batch_requests() {
   local file=$1 offset=$2
   tail -c "+$((offset + 1))" -- "$file" |
-    sed -nE 's/.* -> xdg_toplevel[@#][0-9]+\.set_title\("([^"]+ - Galley Pad)"\)$/\1/p'
+    sed -n 's/^GPAD delivered Markdown open: //p'
 }
 
-check_batch_titles() {
-  local file=$1 offset=$2 actual
-  local expected=$'second.md - Galley Pad\nthird.md - Galley Pad'
-  actual=$(batch_titles "$file" "$offset") || return 2
+check_batch_requests() {
+  local file=$1 offset=$2 dir=$3 actual expected
+  printf -v expected '"%s/second.md"\n"%s/third.md"' "$dir" "$dir"
+  actual=$(batch_requests "$file" "$offset") || return 2
   if [[ $actual != "$expected" ]]; then
-    printf 'Unexpected batch titles in %s\nExpected:\n%s\nActual:\n%s\n' \
+    printf 'Unexpected batch open requests in %s\nExpected:\n%s\nActual:\n%s\n' \
       "$file" "$expected" "${actual:-<none>}" >&2
     tail -40 "$file" >&2
     return 1
@@ -23,41 +23,41 @@ check_batch_titles() {
 }
 
 self_test() (
-  local state file offset
+  local state file offset fixture_dir=/fixture
   state=$(mktemp -d)
   trap 'rm -rf "$state"' EXIT
   file="$state/pad.log"
-  write_titles() {
-    local title
-    for title in "$@"; do
-      printf '[123.456]  -> xdg_toplevel#42.set_title("%s - Galley Pad")\n' "$title"
+  write_requests() {
+    local name
+    for name in "$@"; do
+      printf 'GPAD delivered Markdown open: "%s/%s"\n' "$fixture_dir" "$name"
     done
   }
-  write_titles first.md second.md third.md >"$file"
+  write_requests first.md second.md third.md >"$file"
   offset=$(wc -c <"$file")
-  write_titles second.md third.md >>"$file"
-  check_batch_titles "$file" "$offset"
-  printf 'Accepted second.md -> third.md (ignoring titles before the batch)\n'
+  write_requests second.md third.md >>"$file"
+  check_batch_requests "$file" "$offset" "$fixture_dir"
+  printf 'Accepted second.md -> third.md (ignoring requests before the batch)\n'
 
-  reject_titles() {
+  reject_requests() {
     local name=$1 status=0
     shift
-    write_titles first.md second.md third.md >"$file"
-    write_titles "$@" >>"$file"
-    check_batch_titles "$file" "$offset" 2>"$state/diagnostic" || status=$?
-    if [[ $status != 1 ]] || ! grep -Fq 'Unexpected batch titles' "$state/diagnostic"; then
-      printf 'Expected a title sequence mismatch for %s (got exit %s)\n' "$name" "$status" >&2
+    write_requests first.md second.md third.md >"$file"
+    write_requests "$@" >>"$file"
+    check_batch_requests "$file" "$offset" "$fixture_dir" 2>"$state/diagnostic" || status=$?
+    if [[ $status != 1 ]] || ! grep -Fq 'Unexpected batch open requests' "$state/diagnostic"; then
+      printf 'Expected an open-request sequence mismatch for %s (got exit %s)\n' "$name" "$status" >&2
       cat "$state/diagnostic" >&2
       return 1
     fi
     printf 'Rejected %s\n' "$name"
   }
-  reject_titles 'reversed order' third.md second.md
-  reject_titles 'reordered batch ending on third.md' third.md second.md third.md
-  reject_titles 'duplicate second.md' second.md second.md third.md
-  reject_titles 'duplicate third.md after the expected pair' second.md third.md third.md
-  reject_titles 'unexpected document' second.md other.md third.md
-  reject_titles 'missing second.md despite a matching title before the batch' third.md
+  reject_requests 'reversed order' third.md second.md
+  reject_requests 'reordered batch ending on third.md' third.md second.md third.md
+  reject_requests 'duplicate second.md' second.md second.md third.md
+  reject_requests 'duplicate third.md after the expected pair' second.md third.md third.md
+  reject_requests 'unexpected document' second.md other.md third.md
+  reject_requests 'missing second.md despite a matching request before the batch' third.md
 )
 
 if [[ ${1:-} == --self-test ]]; then
@@ -71,7 +71,7 @@ fi
 app=$2
 test -x "$app"
 
-state=$(mktemp -d)
+state=$(mktemp -d /tmp/gpad-test.XXXXXXXX)
 cleanup() {
   local -a pids
   mapfile -t pids < <(jobs -pr)
@@ -112,7 +112,7 @@ done
 printf '# first\n' >"$state/first.md"
 printf '# second\n' >"$state/second.md"
 printf '# third\n' >"$state/third.md"
-WAYLAND_DEBUG=client "$app" --open-existing "$state/first.md" >"$state/pad.log" 2>&1 &
+GALLEY_PAD_TRACE_MARKDOWN_OPENS=1 WAYLAND_DEBUG=client "$app" --open-existing "$state/first.md" >"$state/pad.log" 2>&1 &
 await_log "$state/pad.log" 'set_title("first.md - Galley Pad")'
 zenity --info --title "Focus blocker" --text "Focus blocker" >"$state/blocker.log" 2>&1 &
 
@@ -135,15 +135,16 @@ run_script covered '
 await_log "$state/kwin.log" "GPAD covered"
 batch_offset=$(wc -c <"$state/pad.log")
 "$app" --open-existing "$state/second.md" "$state/third.md"
-# Wait for two new title events, then require exactly the expected ordered pair.
+# Wait for the native queue to deliver the requests, even if a duplicate never changes the title.
 for ((attempt = 0; attempt < 150; attempt++)); do
-  titles=$(batch_titles "$state/pad.log" "$batch_offset")
-  if [[ $titles == *$'\n'* ]]; then
+  requests=$(batch_requests "$state/pad.log" "$batch_offset")
+  if [[ $requests == *$'\n'* ]]; then
     break
   fi
   sleep .1
 done
-check_batch_titles "$state/pad.log" "$batch_offset"
+check_batch_requests "$state/pad.log" "$batch_offset" "$state"
+await_log "$state/pad.log" 'set_title("third.md - Galley Pad")'
 run_script minimize '
   const pad = workspace.windowList().find(w => w.caption === "third.md - Galley Pad");
   if (workspace.activeWindow === pad) {
@@ -165,6 +166,6 @@ run_script restored '
   check();
 '
 await_log "$state/kwin.log" "GPAD restored"
-# Include any later title events delivered before the restoration barrier.
-check_batch_titles "$state/pad.log" "$batch_offset"
+# Include any later requests delivered before the restoration barrier.
+check_batch_requests "$state/pad.log" "$batch_offset" "$state"
 printf '%s\n' "Passed native KDE Wayland file batch and no-argument window restoration"
