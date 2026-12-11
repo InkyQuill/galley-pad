@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.9.3](https://github.com/InkyQuill/galley-pad/compare/v1.9.2...v1.9.3) (2026-12-11)
+
+
+### Bug Fixes
+
+* **editor:** preserve trailing spaces in native editing ([5065aae](https://github.com/InkyQuill/galley-pad/commit/5065aae53a906794c6ae492f2c5919a74ec87a59))
+* **window:** focus the running Galley Pad instance ([8122deb](https://github.com/InkyQuill/galley-pad/commit/8122deb2439df0a9a626fa7fd17327bb740ce2a9))
+
 ## [1.9.2](https://github.com/InkyQuill/galley-pad/compare/v1.9.1...v1.9.2) (2026-11-26)
 
 
