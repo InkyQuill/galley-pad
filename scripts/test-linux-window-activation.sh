@@ -1,7 +1,69 @@
 #!/usr/bin/env bash
 # Native regression test. Run on Linux after a Tauri build --debug --no-bundle.
 # Requires KWin Wayland (virtual backend), a session bus, and Zenity.
+# Use --self-test to exercise the log assertion without a compositor or app.
 set -euo pipefail
+
+batch_titles() {
+  local file=$1 offset=$2
+  tail -c "+$((offset + 1))" -- "$file" |
+    sed -nE 's/.* -> xdg_toplevel[@#][0-9]+\.set_title\("([^"]+ - Galley Pad)"\)$/\1/p'
+}
+
+check_batch_titles() {
+  local file=$1 offset=$2 actual
+  local expected=$'second.md - Galley Pad\nthird.md - Galley Pad'
+  actual=$(batch_titles "$file" "$offset") || return 2
+  if [[ $actual != "$expected" ]]; then
+    printf 'Unexpected batch titles in %s\nExpected:\n%s\nActual:\n%s\n' \
+      "$file" "$expected" "${actual:-<none>}" >&2
+    tail -40 "$file" >&2
+    return 1
+  fi
+}
+
+self_test() (
+  local state file offset
+  state=$(mktemp -d)
+  trap 'rm -rf "$state"' EXIT
+  file="$state/pad.log"
+  write_titles() {
+    local title
+    for title in "$@"; do
+      printf '[123.456]  -> xdg_toplevel#42.set_title("%s - Galley Pad")\n' "$title"
+    done
+  }
+  write_titles first.md second.md third.md >"$file"
+  offset=$(wc -c <"$file")
+  write_titles second.md third.md >>"$file"
+  check_batch_titles "$file" "$offset"
+  printf 'Accepted second.md -> third.md (ignoring titles before the batch)\n'
+
+  reject_titles() {
+    local name=$1 status=0
+    shift
+    write_titles first.md second.md third.md >"$file"
+    write_titles "$@" >>"$file"
+    check_batch_titles "$file" "$offset" 2>"$state/diagnostic" || status=$?
+    if [[ $status != 1 ]] || ! grep -Fq 'Unexpected batch titles' "$state/diagnostic"; then
+      printf 'Expected a title sequence mismatch for %s (got exit %s)\n' "$name" "$status" >&2
+      cat "$state/diagnostic" >&2
+      return 1
+    fi
+    printf 'Rejected %s\n' "$name"
+  }
+  reject_titles 'reversed order' third.md second.md
+  reject_titles 'reordered batch ending on third.md' third.md second.md third.md
+  reject_titles 'duplicate second.md' second.md second.md third.md
+  reject_titles 'duplicate third.md after the expected pair' second.md third.md third.md
+  reject_titles 'unexpected document' second.md other.md third.md
+  reject_titles 'missing second.md despite a matching title before the batch' third.md
+)
+
+if [[ ${1:-} == --self-test ]]; then
+  self_test
+  exit
+fi
 
 if [[ ${1:-} != --isolated ]]; then
   exec dbus-run-session -- bash "$0" --isolated "$(realpath "${1:-src-tauri/target/debug/gpad}")"
@@ -71,9 +133,17 @@ run_script covered '
   check();
 '
 await_log "$state/kwin.log" "GPAD covered"
+batch_offset=$(wc -c <"$state/pad.log")
 "$app" --open-existing "$state/second.md" "$state/third.md"
-await_log "$state/pad.log" 'set_title("second.md - Galley Pad")'
-await_log "$state/pad.log" 'set_title("third.md - Galley Pad")'
+# Wait for two new title events, then require exactly the expected ordered pair.
+for ((attempt = 0; attempt < 150; attempt++)); do
+  titles=$(batch_titles "$state/pad.log" "$batch_offset")
+  if [[ $titles == *$'\n'* ]]; then
+    break
+  fi
+  sleep .1
+done
+check_batch_titles "$state/pad.log" "$batch_offset"
 run_script minimize '
   const pad = workspace.windowList().find(w => w.caption === "third.md - Galley Pad");
   if (workspace.activeWindow === pad) {
@@ -95,4 +165,6 @@ run_script restored '
   check();
 '
 await_log "$state/kwin.log" "GPAD restored"
+# Include any later title events delivered before the restoration barrier.
+check_batch_titles "$state/pad.log" "$batch_offset"
 printf '%s\n' "Passed native KDE Wayland file batch and no-argument window restoration"
