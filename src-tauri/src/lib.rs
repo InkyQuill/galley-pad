@@ -183,6 +183,22 @@ struct MarkdownOpenQueue {
 }
 
 impl MarkdownOpenQueue {
+    fn target<'a>(
+        &self,
+        labels: impl Iterator<Item = &'a str> + Clone,
+        activate: bool,
+    ) -> Option<&'a str> {
+        if let Some(main) = labels.clone().find(|label| *label == MAIN_WINDOW_LABEL) {
+            return (activate || self.ready_windows.contains(main)).then_some(main);
+        }
+
+        labels
+            .clone()
+            .filter(|label| self.ready_windows.contains(*label))
+            .min()
+            .or_else(|| if activate { labels.min() } else { None })
+    }
+
     fn register(&mut self, label: &str, primary_exists: bool) -> Vec<MarkdownFileOpen> {
         self.ready_windows.insert(label.to_owned());
         if label != MAIN_WINDOW_LABEL && primary_exists {
@@ -672,32 +688,56 @@ fn menu_command_payload(menu_id: &str) -> Option<&'static str> {
     }
 }
 
-fn emit_or_queue_markdown_file_open<R: tauri::Runtime>(
+fn route_markdown_file_opens<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
-    request: MarkdownFileOpen,
+    requests: Vec<MarkdownFileOpen>,
+    activate: bool,
 ) -> Result<(), String> {
+    if requests.is_empty() && !activate {
+        return Ok(());
+    }
+
     let state = app.state::<PendingMarkdownFileOpen>();
     let windows = app.webview_windows();
     let mut queue = state
         .0
         .lock()
         .map_err(|_| "Pending Markdown file state is unavailable")?;
-    queue.pending.push(request);
-    let target = match windows.get(MAIN_WINDOW_LABEL) {
-        Some(main) => queue
-            .ready_windows
-            .contains(MAIN_WINDOW_LABEL)
-            .then_some(main),
-        None => windows
-            .values()
-            .find(|window| queue.ready_windows.contains(window.label())),
-    };
+    let has_requests = !requests.is_empty();
+    queue.pending.extend(requests);
+    let labels = windows.keys().map(String::as_str);
+    let receiver = queue.target(labels.clone(), false);
+    let activation_target = activate.then(|| queue.target(labels, true)).flatten();
     drop(queue);
-    if let Some(window) = target {
+
+    if let Some(window) = activation_target.and_then(|label| windows.get(label)) {
+        activate_existing_window(window);
+    }
+
+    if let Some(window) = receiver
+        .filter(|_| has_requests)
+        .and_then(|label| windows.get(label))
+    {
         window_events::emit_editor_event(window, MARKDOWN_FILE_OPENED_EVENT, ())
             .map_err(|error| format!("Failed to signal pending Markdown file open: {error}"))?;
     }
     Ok(())
+}
+
+fn activate_existing_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
+    // An activation error must not prevent the pending documents from being delivered.
+    for (operation, result) in [
+        ("show", window.show()),
+        ("unminimize", window.unminimize()),
+        ("focus", window.set_focus()),
+    ] {
+        if let Err(error) = result {
+            eprintln!(
+                "Failed to {operation} Galley Pad window {}: {error}",
+                window.label()
+            );
+        }
+    }
 }
 
 #[derive(Default)]
@@ -1293,16 +1333,16 @@ pub fn run() {
         })
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             let allow_missing = !args.iter().any(|arg| arg == "--open-existing");
-            for path in markdown_paths_from_args(&args, Path::new(&cwd)) {
-                if let Err(error) = emit_or_queue_markdown_file_open(
-                    app,
-                    MarkdownFileOpen {
-                        path,
-                        allow_missing,
-                    },
-                ) {
-                    eprintln!("{error}");
-                }
+            let requests = markdown_paths_from_args(&args, Path::new(&cwd))
+                .into_iter()
+                .map(|path| MarkdownFileOpen {
+                    path,
+                    allow_missing,
+                })
+                .collect();
+            if let Err(error) = route_markdown_file_opens(app, requests, cfg!(target_os = "linux"))
+            {
+                eprintln!("{error}");
             }
             #[cfg(target_os = "macos")]
             if app.webview_windows().is_empty() {
@@ -1400,16 +1440,15 @@ pub fn run() {
                     eprintln!("Failed to reopen Galley Pad: {error}");
                 }
             }
-            for path in markdown_paths_from_urls(&urls) {
-                if let Err(error) = emit_or_queue_markdown_file_open(
-                    app,
-                    MarkdownFileOpen {
-                        path,
-                        allow_missing: false,
-                    },
-                ) {
-                    eprintln!("{error}");
-                }
+            let requests = markdown_paths_from_urls(&urls)
+                .into_iter()
+                .map(|path| MarkdownFileOpen {
+                    path,
+                    allow_missing: false,
+                })
+                .collect();
+            if let Err(error) = route_markdown_file_opens(app, requests, false) {
+                eprintln!("{error}");
             }
         }
     });
@@ -1469,6 +1508,29 @@ mod tests {
             .filter_map(Result::ok)
             .any(|entry| entry.path() != path
                 && fs::read_to_string(entry.path()).unwrap() == "{broken"));
+    }
+
+    #[test]
+    fn repeat_launch_activates_main_before_it_is_ready_without_redirecting_files() {
+        let mut queue = super::MarkdownOpenQueue::default();
+        queue.register("document", true);
+        let labels = ["document", "main"];
+        assert_eq!(queue.target(labels.into_iter(), true), Some("main"));
+        assert_eq!(queue.target(labels.into_iter(), false), None);
+        queue.register("main", true);
+        assert_eq!(queue.target(labels.into_iter(), false), Some("main"));
+    }
+
+    #[test]
+    fn repeat_launch_prefers_the_ready_fallback_receiver() {
+        let mut queue = super::MarkdownOpenQueue::default();
+        let labels = ["document-b", "document-a"];
+        assert_eq!(queue.target(labels.into_iter(), true), Some("document-a"));
+        assert_eq!(queue.target(labels.into_iter(), false), None);
+        queue.register("document-b", false);
+        assert_eq!(queue.target(labels.into_iter(), true), Some("document-b"));
+        assert_eq!(queue.target(labels.into_iter(), false), Some("document-b"));
+        assert_eq!(queue.target(std::iter::empty(), true), None);
     }
 
     #[test]

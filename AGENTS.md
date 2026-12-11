@@ -89,6 +89,7 @@ Every new feature needs both unit and integration coverage.
 - Use `bun run test:unit` for frontend unit tests.
 - Use `bun run test:integration` for browser integration tests.
 - Use `cargo test --manifest-path src-tauri/Cargo.toml` for Rust tests.
+- After building the Linux debug app, use `bash scripts/test-linux-window-activation.sh` for the native focus regression. It runs in an isolated virtual KWin Wayland session and requires KWin and Zenity.
 - Use `mise run verify` before committing.
 
 Do not mock `@inkyquill/galley-editor` in Playwright tests. Unit tests may mock it when testing Galley Pad state management or wrappers.
@@ -111,7 +112,7 @@ The repository uses `.githooks/` as `core.hooksPath`. The pre-commit hook runs `
 ## Verification Notes
 
 - `bun run tauri -- info` checks Tauri/Rust package metadata over the network and can stall before printing output. Use the Node timeout wrapper above and continue with `tauri-build` if it exits with timeout code 124.
-- The app uses TypeScript 6, Vite 8, and Vitest 4. Keep `moduleResolution` set to `Bundler`.
+- The app uses TypeScript 6, Vite 8, and Vitest 5. Keep `moduleResolution` set to `Bundler`.
 - CSS side-effect imports are declared in `src/vite-env.d.ts`.
 - Tauri CSP is enabled in `src-tauri/tauri.conf.json`; do not set `security.csp` back to `null`.
 - Vite `envPrefix` must not expose all `TAURI_` variables. Keep it restricted to `TAURI_ENV_`.
